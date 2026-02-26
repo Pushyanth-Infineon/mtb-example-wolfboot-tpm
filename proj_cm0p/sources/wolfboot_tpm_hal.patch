@@ -1,0 +1,162 @@
+diff --git a/src/tpm.c b/src/tpm.c
+index c05e696..8d22cdf 100644
+--- a/src/tpm.c
++++ b/src/tpm.c
+@@ -33,6 +33,18 @@
+ #include "tpm.h"
+ #include "wolftpm/tpm2_tis.h" /* for TIS header size and wait state */
+ 
++#if defined(WOLFTPM_SLB9670) || defined(WOLFTPM_SLB9672) || defined(WOLFTPM_SLB9673)
++
++#include "cyhal_hw_types.h"
++
++#ifdef WOLFTPM_SLB9673
++extern cyhal_i2c_t mI2C;
++#elif defined(WOLFTPM_SLB9670) || defined(WOLFTPM_SLB9672)
++extern cyhal_spi_t mSPI;
++#endif
++
++#endif /* defined(WOLFTPM_SLB9670) || defined(WOLFTPM_SLB9672) || defined(WOLFTPM_SLB9673) */
++
+ WOLFTPM2_DEV     wolftpm_dev;
+ #if defined(WOLFBOOT_TPM_KEYSTORE) || defined(WOLFBOOT_TPM_SEAL)
+ WOLFTPM2_SESSION wolftpm_session;
+@@ -101,8 +113,8 @@ void wolfBoot_print_bin(const uint8_t* buffer, uint32_t length)
+ 
+ #if !defined(ARCH_SIM) && !defined(WOLFTPM_MMIO)
+ #ifdef WOLFTPM_ADV_IO
+-static int TPM2_IoCb(TPM2_CTX* ctx, int isRead, uint32_t addr, uint8_t* buf,
+-    word16 size, void* userCtx)
++extern int TPM2_IoCb(TPM2_CTX* ctx, int isRead, uint32_t addr, uint8_t* buf,
++    word16 size, void* userCtx);
+ #else
+ 
+ /**
+@@ -119,99 +131,10 @@ static int TPM2_IoCb(TPM2_CTX* ctx, int isRead, uint32_t addr, uint8_t* buf,
+  * @param userCtx The user context (not used in this implementation).
+  * @return The return code from the TPM2 device operation.
+  */
+-static int TPM2_IoCb(TPM2_CTX* ctx, const uint8_t* txBuf, uint8_t* rxBuf,
+-    word16 xferSz, void* userCtx)
+-#endif
+-{
+-    int ret;
+-#ifdef WOLFTPM_CHECK_WAIT_STATE
+-    int timeout = TPM_SPI_WAIT_RETRY;
+-#endif
+-#ifdef WOLFTPM_ADV_IO
+-    uint8_t txBuf[MAX_SPI_FRAMESIZE+TPM_TIS_HEADER_SZ];
+-    uint8_t rxBuf[MAX_SPI_FRAMESIZE+TPM_TIS_HEADER_SZ];
+-    int xferSz = TPM_TIS_HEADER_SZ + size;
+-
+-#ifdef WOLFTPM_DEBUG_IO
+-    wolfBoot_printf("TPM2_IoCb (Adv): Read %d, Addr %x, Size %d\n",
+-        isRead ? 1 : 0, addr, size);
+-    if (!isRead) {
+-        wolfBoot_print_bin(buf, size);
+-    }
+-#endif
+-
+-    /* Build TPM header */
+-    txBuf[1] = (addr>>16) & 0xFF;
+-    txBuf[2] = (addr>>8)  & 0xFF;
+-    txBuf[3] = (addr)     & 0xFF;
+-    if (isRead) {
+-        txBuf[0] = TPM_TIS_READ | ((size & 0xFF) - 1);
+-        memset(&txBuf[TPM_TIS_HEADER_SZ], 0, size);
+-    }
+-    else {
+-        txBuf[0] = TPM_TIS_WRITE | ((size & 0xFF) - 1);
+-        memcpy(&txBuf[TPM_TIS_HEADER_SZ], buf, size);
+-    }
+-    memset(rxBuf, 0, sizeof(rxBuf));
+-#endif /* WOLFTPM_ADV_IO */
+-
+-#ifdef WOLFTPM_CHECK_WAIT_STATE /* Handle TIS wait states */
+-    /* Send header - leave CS asserted */
+-    ret = spi_xfer(SPI_CS_TPM, txBuf, rxBuf, TPM_TIS_HEADER_SZ,
+-        0x1 /* 1=SPI_XFER_FLAG_CONTINUE */
+-    );
+-
+-    /* Handle wait states */
+-    while (ret == 0 &&
+-        --timeout > 0 &&
+-        (rxBuf[TPM_TIS_HEADER_SZ-1] & TPM_TIS_READY_MASK) == 0)
+-    {
+-        /* clock additional uint8_t until 0x01 LSB is set (keep CS asserted) */
+-        ret = spi_xfer(SPI_CS_TPM,
+-            &txBuf[TPM_TIS_HEADER_SZ-1],
+-            &rxBuf[TPM_TIS_HEADER_SZ-1], 1,
+-            0x1 /* 1=SPI_XFER_FLAG_CONTINUE */
+-        );
+-    }
+-    /* Check for timeout */
+-    if (ret == 0 && timeout <= 0) {
+-        ret = TPM_RC_FAILURE;
+-    }
+-
+-    /* Transfer remainder of payload (command / response) */
+-    if (ret == 0) {
+-        ret = spi_xfer(SPI_CS_TPM,
+-            &txBuf[TPM_TIS_HEADER_SZ],
+-            &rxBuf[TPM_TIS_HEADER_SZ],
+-            xferSz-TPM_TIS_HEADER_SZ,
+-            0 /* de-assert CS*/ );
+-    }
+-    /* On error make sure SPI is de-asserted */
+-    else {
+-        spi_xfer(SPI_CS_TPM, NULL, NULL, 0, 0);
+-        return ret;
+-    }
+-#else /* Send Entire Message - no wait states */
+-    ret = spi_xfer(SPI_CS_TPM, txBuf, rxBuf, xferSz, 0);
+-
+-    #ifdef WOLFTPM_DEBUG_IO
+-    wolfBoot_printf("TPM2_IoCb: Ret %d, Sz %d\n", ret, xferSz);
+-    wolfBoot_print_bin(txBuf, xferSz);
+-    wolfBoot_print_bin(rxBuf, xferSz);
+-    #endif
+-#endif /* !WOLFTPM_CHECK_WAIT_STATE */
+-
+-#ifdef WOLFTPM_ADV_IO
+-    if (isRead) {
+-        memcpy(buf, &rxBuf[TPM_TIS_HEADER_SZ], size);
+-    #ifdef WOLFTPM_DEBUG_IO
+-        wolfBoot_print_bin(buf, size);
+-    #endif
+-    }
++extern int TPM2_IoCb(TPM2_CTX* ctx, const uint8_t* txBuf, uint8_t* rxBuf,
++    word16 xferSz, void* userCtx);
+ #endif
+ 
+-    return ret;
+-}
+ #endif /* !ARCH_SIM && !WOLFTPM_MMIO */
+ 
+ #ifdef WOLFBOOT_MEASURED_BOOT
+@@ -1152,7 +1075,7 @@ int wolfBoot_tpm2_init(void)
+ #endif
+ 
+ #if !defined(ARCH_SIM) && !defined(WOLFTPM_MMIO)
+-    spi_init(0,0);
++    // spi_init(0,0);
+ #endif
+ 
+ #if defined(WOLFBOOT_TPM_KEYSTORE) || defined(WOLFBOOT_TPM_SEAL)
+@@ -1165,7 +1088,15 @@ int wolfBoot_tpm2_init(void)
+ #if defined(ARCH_SIM) || defined(WOLFTPM_MMIO)
+     rc = wolfTPM2_Init(&wolftpm_dev, NULL, NULL);
+ #else
+-    rc = wolfTPM2_Init(&wolftpm_dev, TPM2_IoCb, NULL);
++    rc = wolfTPM2_Init(&wolftpm_dev, TPM2_IoCb, 
++    #ifdef WOLFTPM_I2C
++        &mI2C
++    #elif defined(WOLFTPM_SLB9670) || defined(WOLFTPM_SLB9672)
++        &mSPI
++    #else
++        NULL
++    #endif
++    );
+ #endif
+     if (rc == 0)  {
+         /* Get device capabilities + options */
